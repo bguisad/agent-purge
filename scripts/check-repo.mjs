@@ -20,7 +20,6 @@ export function publicationProblem(file, { distribution = false, size = 0 } = {}
   if (BINARY_OUTPUT.test(name)) return '二进制发行包、压缩包或日志';
   if (size > 5 * 1024 * 1024) return '超过 5 MiB；检查是否应放入 Release';
   if (distribution && /^(?:test|scripts|packaging|\.github)\//.test(name)) return '开发文件不应进入运行包';
-  if (distribution && /^magpie-plugin\//.test(name) && name !== 'magpie-plugin/README.md') return '可选插件不应混入 CLI 包';
   if (distribution && /^(?:playwright\.config\.mjs|package-lock\.json)$/.test(name)) return '开发配置不应进入运行包';
   return null;
 }

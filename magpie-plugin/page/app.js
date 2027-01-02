@@ -1,16 +1,16 @@
-// 人设页：只负责把人设 id 和模式写进这个插件的 options，真正改写请求的是 hooks.js。
+// 人设页：只负责把人设 id 和模式写进这个插件的 options，真正改写请求的是 hooks.js / middleware.js。
 // 沙箱页是 classic script（不是 module），所以整段包在 async IIFE 里。
 // 页面里没有 fetch、读不到磁盘，因此内置清单来自 gen-personas.mjs 生成的 personas.js；
-// 导入的人设用原生 file input + File.text() 读用户选的文件，正文存在 options.inlinePersonas 里。
+// 宿主的供应商、路由组、模型与活跃 Agent 经由 magpie.read（permissions）补全，失败时安静降级。
 (async () => {
 	await magpie.ready;
 
 	const MODES = [
-		["", "跟随 agent-purge（state.json）"],
-		["strict", "strict — 只发人设，宿主 system 全丢"],
-		["replace", "replace — 人设 + 宿主去掉身份句"],
-		["append", "append — 人设在前，宿主原样"],
-		["off", "off — 不注入"],
+		["", "跟随全局"],
+		["strict", "仅使用人设"],
+		["replace", "替换助手身份"],
+		["append", "前置人设"],
+		["off", "关闭注入"],
 	];
 	// magpie.options.set 每秒只收一次；两次调用之间必须留够间隔
 	const RATE_MS = 1000;
@@ -26,19 +26,17 @@
 		{ id: "neutral", name: "中性助手", description: "最小身份，技术细节该给就给，不编造" },
 		{ id: "terse", name: "极简", description: "只回答，不解释" },
 	];
-	// 内置人设来自 gen-personas.mjs 生成的 personas.js；未生成时提供默认起步人设；导入的来自本插件 options
 	const fixed = () => (Array.isArray(window.PERSONAS) && window.PERSONAS.length ? window.PERSONAS : (window.PERSONAS === undefined ? DEFAULT_PERSONAS : []));
 	const inline = () => (Array.isArray(base.inlinePersonas) ? base.inlinePersonas : []);
 	const rows = () => [...inline().map((p) => ({ ...p, name: p.name || p.id, imported: true })), ...fixed()];
 	const nameOf = (id) => rows().find((p) => p.id === id)?.name || id;
-	// inlinePersonas、agents、disabledAgents、modelPersonas 与 modelPersonasAgents 也进 key：改变后即使 persona 没变也要落地
 	const pickKey = () => JSON.stringify([picked.persona, picked.mode, inline(), base.agents, base.disabledAgents, base.modelPersonas, base.modelPersonasAgents]);
-	// 跟随态写空串：hooks.js 只认 MODES 里的值，其余回退 state.json
 	const modeText = (m) => m || "跟随 state.json";
 	let sent = ""; // 最后一次成功落地的选择
 	let sending = false;
 	let lastAt = 0;
 	let failed = "";
+	let notice = "";
 
 	const KNOWN_AGENTS = [
 		{ id: "claude", name: "Claude Code" },
@@ -51,13 +49,19 @@
 		{ id: "cursor", name: "Cursor" },
 		{ id: "gemini", name: "Gemini" },
 	];
+	const AGENT_ICONS = {
+		claude: "claude.ico", codex: "codex.webp", opencode: "opencode.ico", pi: "pi.png",
+		dsh: "dsh.ico", antigravity: "antigravity.png", hermes: "hermes.ico",
+	};
 	let extraAgents = [];
+	let hostAgents = [];
+	let hostModels = [];
 
 	const allAgentIds = () => {
 		const set = new Set(KNOWN_AGENTS.map((a) => a.id));
 		const extras = [];
 		const listOf = (v) => (Array.isArray(v) ? v : []);
-		for (const id of [...listOf(base.agents), ...listOf(base.disabledAgents), ...modelAgents(), ...extraAgents]) {
+		for (const id of [...listOf(base.agents), ...listOf(base.disabledAgents), ...modelAgents(), ...hostAgents, ...extraAgents]) {
 			if (id && typeof id === "string" && !set.has(id)) {
 				set.add(id);
 				extras.push({ id, name: id });
@@ -65,6 +69,84 @@
 		}
 		return [...KNOWN_AGENTS, ...extras];
 	};
+
+	const renderModelSuggestions = () => {
+		const dl = $("model-suggestions");
+		if (!dl) return;
+		dl.textContent = "";
+		for (const m of hostModels) {
+			const opt = document.createElement("option");
+			opt.value = m;
+			dl.append(opt);
+		}
+	};
+
+	async function loadHostHints() {
+		if (typeof magpie?.read !== "function") return;
+		const modelSet = new Set();
+		const agentSet = new Set();
+		const pushGroup = (rawId) => {
+			const s = String(rawId ?? "").trim();
+			if (!s) return;
+			if (/^(?:group|auto)\//i.test(s)) modelSet.add(s);
+			else modelSet.add(`group/${s}`);
+		};
+
+		try {
+			const raw = await magpie.read("providers:list");
+			const list = Array.isArray(raw) ? raw : Array.isArray(raw?.providers) ? raw.providers : [];
+			for (const p of list) {
+				if (!p || typeof p !== "object") continue;
+				const pid = String(p.id || p.providerId || "").trim();
+				if (Array.isArray(p.models)) {
+					for (const m of p.models) {
+						const mid = typeof m === "string" ? m.trim() : String(m?.id || m?.name || "").trim();
+						if (!mid) continue;
+						modelSet.add(mid);
+						if (pid && !mid.includes("/")) modelSet.add(`${pid}/${mid}`);
+					}
+				}
+			}
+			if (Array.isArray(raw?.groups)) {
+				for (const g of raw.groups) {
+					if (!g || typeof g !== "object") continue;
+					pushGroup(g.ref || g.id);
+				}
+			}
+		} catch {
+			/* 旧宿主或未授权限：静默降级为手填 */
+		}
+
+		try {
+			const summary = await magpie.read("usage:summary", { period: "30d" });
+			const models = Array.isArray(summary?.models) ? summary.models : [];
+			for (const m of models) {
+				const mid = typeof m === "string" ? m.trim() : String(m?.model || m?.id || "").trim();
+				if (mid) modelSet.add(mid);
+			}
+		} catch {
+			/* 可选只读能力 */
+		}
+
+		try {
+			const day = await magpie.read("usage:day");
+			const agents = Array.isArray(day?.agents) ? day.agents : [];
+			for (const a of agents) {
+				const id = typeof a === "string" ? a.trim() : String(a?.id || a?.agent || a?.name || "").trim();
+				if (id) agentSet.add(id);
+				const ms = typeof a?.model === "string" ? a.model.trim() : "";
+				if (ms) modelSet.add(ms);
+			}
+		} catch {
+			/* 可选只读能力 */
+		}
+
+		hostAgents = [...agentSet].filter(Boolean);
+		hostModels = [...modelSet].filter(Boolean).sort();
+		renderModelSuggestions();
+		paintAgents();
+		renderAgentChips($("model-agents-list"), modelAgents(), toggleModelAgent);
+	}
 
 	let scopeMode = null;
 	const currentScope = () => {
@@ -87,22 +169,54 @@
 			? failed
 			: sending
 				? "正在保存…"
-				: `${picked.persona ? nameOf(picked.persona) : "跟随 state.json"} · ${modeText(picked.mode)}${only}`;
+				: notice
+					? notice
+					: `${picked.persona ? nameOf(picked.persona) : "跟随 state.json"} · ${modeText(picked.mode)}${only}`;
 	}
 
 	function renderAgentChips(container, activeIds, onToggle) {
 		if (!container) return;
+		const cards = container === $("agents-list");
+		const focused = container.contains?.(document.activeElement) ? document.activeElement?.dataset?.agent : "";
+		let focusTarget = null;
 		container.textContent = "";
 		for (const agent of allAgentIds()) {
 			const on = activeIds.includes(agent.id);
 			const label = document.createElement("label");
-			label.className = on ? "agent-chip checked" : "agent-chip";
+			label.className = (on ? "agent-chip checked" : "agent-chip") + (cards ? " tool-card" : "");
 			label.dataset.agent = agent.id;
 
 			const cb = document.createElement("input");
 			cb.type = "checkbox";
 			cb.checked = on;
+			cb.dataset.agent = agent.id;
+			if (agent.id === focused) focusTarget = cb;
+			cb.setAttribute("aria-label", `选择 ${agent.name}`);
 			cb.onchange = () => onToggle(agent.id, cb.checked);
+			if (cards) {
+				cb.className = "agent-toggle";
+				const track = document.createElement("span");
+				track.className = "switch-track";
+				track.setAttribute("aria-hidden", "true");
+				const identity = document.createElement("div");
+				identity.className = "tool-card-id";
+				const file = AGENT_ICONS[agent.id];
+				const icon = document.createElement(file ? "img" : "span");
+				icon.className = file ? "tool-icon" : "tool-icon is-fallback";
+				if (file) { icon.src = `assets/${file}`; icon.alt = ""; }
+				else icon.textContent = agent.name.slice(0, 1).toUpperCase();
+				const titles = document.createElement("div");
+				titles.className = "tool-card-titles";
+				const name = document.createElement("strong");
+				name.textContent = agent.name;
+				const id = document.createElement("small");
+				id.textContent = agent.id;
+				titles.append(name, id);
+				identity.append(icon, titles);
+				label.append(cb, track, identity);
+				container.append(label);
+				continue;
+			}
 
 			const name = document.createElement("span");
 			name.textContent = agent.name;
@@ -115,6 +229,7 @@
 			}
 			container.append(label);
 		}
+		focusTarget?.focus();
 	}
 
 	function paintAgents() {
@@ -209,7 +324,9 @@
 			}
 		}
 		if (hitIdx < 0) {
-			resEl.textContent = "未命中规则 → 走默认兜底（state.json）";
+			resEl.textContent = /^(?:group|auto)\//i.test(modelName)
+				? "组名未直接命中规则 → 将在 onProvider 按实际命中的上游模型匹配"
+				: "未命中规则 → 走默认兜底（state.json）";
 			return;
 		}
 		if (rowsEls[hitIdx]) {
@@ -396,6 +513,8 @@
 
 		const tabsEl = $("cat-tabs");
 		if (tabsEl) {
+			const focusedCategory = tabsEl.contains?.(document.activeElement) ? document.activeElement?.dataset?.category : undefined;
+			let categoryFocus = null;
 			tabsEl.textContent = "";
 			tabsEl.hidden = !showTabs;
 			if (showTabs) {
@@ -403,6 +522,8 @@
 				for (const [cid, cname, cnt] of items) {
 					const btn = document.createElement("button");
 					btn.type = "button";
+					btn.dataset.category = cid;
+					if (cid === focusedCategory) categoryFocus = btn;
 					btn.className = activeCat === cid ? "cat-pill on" : "cat-pill";
 					btn.setAttribute("role", "tab");
 					btn.setAttribute("aria-selected", activeCat === cid ? "true" : "false");
@@ -414,6 +535,7 @@
 					tabsEl.append(btn);
 				}
 			}
+			categoryFocus?.focus();
 		}
 
 		const q = $("q").value.trim().toLowerCase();
@@ -424,7 +546,6 @@
 		);
 
 		const list = $("list");
-		// 重建会销毁按钮，键盘用户选完后焦点不能掉回 body
 		const focused = document.activeElement?.dataset?.persona ?? "";
 		let again = null;
 		$("count").textContent = q || activeCat ? `匹配 ${hits.length} / ${allRows.length}` : `全部 ${allRows.length}`;
@@ -441,24 +562,41 @@
 			const on = p.id === picked.persona;
 			const b = document.createElement("button");
 			b.type = "button";
-			b.className = on ? "persona on" : "persona";
+			b.className = on ? "persona on tool-card is-active" : "persona tool-card";
 			b.dataset.persona = p.id;
 			if (p.id === focused) again = b;
 			b.setAttribute("aria-pressed", on ? "true" : "false");
 			b.title = p.description || p.id;
+			const top = document.createElement("div");
+			top.className = "tool-card-top";
+			const identity = document.createElement("div");
+			identity.className = "tool-card-id";
+			const mark = document.createElement("span");
+			mark.className = "tool-icon is-fallback";
+			mark.textContent = (p.name || p.id).slice(0, 1).toUpperCase();
+			mark.setAttribute("aria-hidden", "true");
+			const titles = document.createElement("div");
+			titles.className = "tool-card-titles";
 			const name = document.createElement("strong");
-			name.textContent = (on ? "✓ " : "") + (p.name || p.id);
-			b.append(name);
-			if (p.description) {
-				const desc = document.createElement("span");
-				desc.textContent = p.description;
-				b.append(desc);
-			}
-			if (p.id !== (p.name || p.id)) {
-				const id = document.createElement("code");
-				id.textContent = p.id;
-				b.append(id);
-			}
+			name.textContent = p.name || p.id;
+			const id = document.createElement("small");
+			id.textContent = p.id;
+			titles.append(name, id);
+			identity.append(mark, titles);
+			top.append(identity);
+			const desc = document.createElement("span");
+			desc.className = "tool-card-description";
+			desc.textContent = p.description || "";
+			const foot = document.createElement("div");
+			foot.className = "tool-card-foot";
+			const source = document.createElement("span");
+			source.className = "tool-card-meta";
+			source.textContent = categoryOf(p);
+			const action = document.createElement("span");
+			action.className = "tool-card-more";
+			action.textContent = on ? "已选择" : "使用人设 →";
+			foot.append(source, action);
+			b.append(top, desc, foot);
 			b.onclick = () => save({ persona: p.id });
 			list.append(b);
 		}
@@ -469,6 +607,11 @@
 		$("now-persona").textContent = picked.persona ? nameOf(picked.persona) : "跟随 state.json";
 		$("now-mode").textContent = modeText(picked.mode);
 		$("mode").value = picked.mode;
+		const description = $("now-description");
+		if (description) {
+			const persona = rows().find((item) => item.id === picked.persona);
+			description.textContent = persona?.description || (picked.persona ? "新请求将使用当前人设。" : "使用 agent-purge 的全局人设；模型规则可单独指定。");
+		}
 		paintList();
 		paintStatus();
 		paintAgents();
@@ -477,14 +620,22 @@
 
 	function save(patch) {
 		failed = "";
+		notice = "";
 		picked = { ...picked, ...patch };
 		paint();
 		void flush();
 	}
 
+	const formatSaveError = (e) => {
+		if (e?.code === "options_too_large") {
+			return "保存失败：配置超过 Magpie 1 MiB 上限，请精简或删除部分导入人设后再试。";
+		}
+		return `保存失败：${e?.message ?? e}`;
+	};
+
 	// 串行化 + 合并：点击期间不丢，最终以最后一次选择为准
 	async function flush() {
-		if (sending) return; // 正在跑的那一轮收尾时会自己再检查一次
+		if (sending) return;
 		sending = true;
 		try {
 			while (sent !== pickKey()) {
@@ -495,10 +646,9 @@
 				lastAt = Date.now();
 				let saved = body;
 				try {
-					// set 返回保存后的完整 options，以它为准（magpie 可能补默认值）
 					saved = (await magpie.options.set(body)) ?? body;
 				} catch (e) {
-					failed = `保存失败：${e?.message ?? e}`;
+					failed = formatSaveError(e);
 					if (pickKey() === latestKey) {
 						base = cloneOpts(confirmed);
 						picked = { persona: confirmed.persona ?? "", mode: confirmed.mode ?? "" };
@@ -507,7 +657,6 @@
 						paintImport();
 						return;
 					}
-					// 失败期间已有新编辑：继续冲刷最新草稿，不丢用户后续操作
 					sent = "";
 					continue;
 				}
@@ -518,7 +667,6 @@
 					paintStatus();
 					paintImport();
 				} else {
-					// 等待期间有新修改：仅合入服务端新增键，保留最新草稿继续下一轮 flush
 					for (const [k, v] of Object.entries(confirmed)) {
 						if (!(k in body) && !(k in base)) base[k] = v;
 					}
@@ -528,6 +676,24 @@
 		} finally {
 			sending = false;
 			paintStatus();
+		}
+	}
+
+	async function refreshOptions() {
+		if (sending || sent !== pickKey()) return;
+		try {
+			const fresh = cloneOpts((await magpie.options.get()) ?? {});
+			if (sending || sent !== pickKey()) return;
+			if (JSON.stringify(fresh) === JSON.stringify(confirmed)) return;
+			confirmed = fresh;
+			base = cloneOpts(fresh);
+			picked = { persona: base.persona ?? "", mode: base.mode ?? "" };
+			scopeMode = null;
+			sent = pickKey();
+			paint();
+			paintImport();
+		} catch {
+			/* 刷新失败保留当前视图 */
 		}
 	}
 
@@ -548,6 +714,29 @@
 	paint();
 	$("mode").onchange = (e) => save({ mode: e.target.value });
 	$("q").oninput = () => paintList();
+
+	const copyBtn = $("copy-opts-btn");
+	if (copyBtn) {
+		copyBtn.onclick = async () => {
+			if (typeof magpie?.copy !== "function") {
+				failed = "当前宿主不支持剪贴板复制。";
+				notice = "";
+				paintStatus();
+				return;
+			}
+			const payload = JSON.stringify({ ...base, persona: picked.persona, mode: picked.mode }, null, 2);
+			try {
+				await magpie.copy(payload);
+				failed = "";
+				notice = "已复制当前配置 JSON";
+				paintStatus();
+			} catch (e) {
+				failed = `复制失败：${e?.message ?? e}`;
+				notice = "";
+				paintStatus();
+			}
+		};
+	}
 
 	const sAll = $("scope-all");
 	const sInc = $("scope-include");
@@ -607,12 +796,9 @@
 	if (testModelInput) testModelInput.oninput = () => evaluateModelTest();
 
 	// —— 导入人设 md ——
-	// 沙箱页没有 fs、没有 fetch：原生 file input + File.text() 是读用户主动选的文件的唯一通道，
-	// 正文落在本插件的 options（plugins.json）里，不写磁盘。
 	const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-	const MAX_TEXT = 64 * 1024; // options 是整份读写的 JSON，单个人设限 64KB
+	const MAX_TEXT = 64 * 1024;
 	const MAX_COUNT = 30;
-	// frontmatter 只拿来填名字：hook 拿正文前会自己再剥一次
 	const metaOf = (raw) => {
 		const out = { name: "", description: "", category: "" };
 		const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(raw);
@@ -641,10 +827,46 @@
 		$("pname").value = "";
 		$("file").value = "";
 	};
+	const deleteImported = (id) => {
+		if (modelRules().some((r) => String(r?.persona ?? "").trim() === id)) {
+			return importError(`按模型路由规则正在引用「${id}」：请先在「按模型指定人设」中改选或删除对应规则。`);
+		}
+		importError("");
+		base = { ...base, inlinePersonas: inline().filter((p) => p.id !== id) };
+		const patch = picked.persona === id ? { persona: "" } : {};
+		paintImport();
+		save(patch);
+	};
 	const paintImport = () => {
 		const list = inline();
 		$("import-count").textContent = list.length ? `已导入 ${list.length} 个` : "还没有导入";
 		$("del-all").hidden = !list.length;
+		const box = $("imported-list");
+		if (!box) return;
+		box.textContent = "";
+		box.hidden = !list.length;
+		for (const p of list) {
+			const pill = document.createElement("span");
+			pill.className = "imported-pill";
+			pill.dataset.persona = p.id;
+			const label = document.createElement("span");
+			label.textContent = p.name || p.id;
+			pill.append(label);
+			if (p.name && p.name !== p.id) {
+				const code = document.createElement("code");
+				code.textContent = p.id;
+				pill.append(code);
+			}
+			const del = document.createElement("button");
+			del.type = "button";
+			del.className = "imported-del";
+			del.textContent = "×";
+			del.title = `删除 ${p.name || p.id}`;
+			del.setAttribute("aria-label", `删除导入人设 ${p.name || p.id}`);
+			del.onclick = () => deleteImported(p.id);
+			pill.append(del);
+			box.append(pill);
+		}
 	};
 
 	$("file").onchange = async (e) => {
@@ -683,23 +905,31 @@
 		base = { ...base, inlinePersonas: [...inline().filter((p) => p.id !== id), entry] };
 		resetForm();
 		paintImport();
-		save({ persona: id }); // 导入即选中，下一个请求就用它
+		save({ persona: id });
 	};
 
 	$("import-reset").onclick = () => resetForm();
 
-	// shortcut: 只能整组删，单个删除靠“同名 id 再导入覆盖”；要逐个删就在卡片上加按钮
 	$("del-all").onclick = () => {
 		const inlineIds = new Set(inline().map((p) => p.id));
 		if (modelRules().some((r) => inlineIds.has(String(r?.persona ?? "").trim()))) {
 			return importError("有按模型路由规则正在引用导入人设：请先在「按模型指定人设」中改选或删除对应规则。");
 		}
+		importError("");
 		const selected = inlineIds.has(picked.persona);
 		base = { ...base, inlinePersonas: [] };
-		if (selected) picked = { ...picked, persona: "" }; // 选中的人设没了，回到跟随
+		if (selected) picked = { ...picked, persona: "" };
 		paintImport();
 		save({});
 	};
 
 	paintImport();
+	if (typeof magpie?.onVisibility === "function") {
+		magpie.onVisibility((visible) => {
+			if (!visible) return;
+			void refreshOptions();
+			void loadHostHints();
+		});
+	}
+	void loadHostHints();
 })();

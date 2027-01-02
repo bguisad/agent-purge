@@ -2,45 +2,72 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>人设</title>
+<title>人设与规则</title>
 <link rel="stylesheet" href="style.css">
 <script src="_magpie/bridge.js"></script>
-<script src="personas.js"></script>
-<script src="app.js" defer></script>
+<script src="boot.js" defer></script>
 
-<h1>人设</h1>
-<p class="lead">点一个就换。写进的是这个插件的 options，下一个经过 magpie 的请求就按它改 system 段。</p>
+<p id="boot-status" class="status" role="status">正在连接规则文件服务…</p>
+<div id="plugin-ui" hidden>
 
-<section class="card">
-	<div class="now">
-		<span class="label">当前设置</span>
-		<strong id="now-persona">—</strong>
-		<span class="sep">/</span>
-		<span id="now-mode">—</span>
-		<button id="clear-persona-btn" type="button" class="link-btn" hidden>恢复跟随 / 按模型分流</button>
+<header class="page-head">
+	<img class="brand-icon" src="icon.svg" alt="" width="24" height="24">
+	<div class="head-copy">
+		<h1>agent-purge</h1>
 	</div>
-	<label class="field">
-		<span>模式</span>
-		<select id="mode"></select>
-	</label>
-	<div class="field scope-field">
-		<span>范围</span>
-		<div class="scope-radios">
-			<label class="radio-item"><input type="radio" name="scope" id="scope-all" value="all" checked> 全部生效</label>
-			<label class="radio-item"><input type="radio" name="scope" id="scope-include" value="include"> 仅勾选生效</label>
-			<label class="radio-item"><input type="radio" name="scope" id="scope-exclude" value="exclude"> 排除勾选</label>
+	<button id="copy-opts-btn" type="button" class="ghost-btn">复制配置</button>
+</header>
+<nav class="page-tabs" aria-label="管理内容">
+	<button id="tab-personas" type="button" aria-pressed="true">人设</button>
+	<button id="tab-rules" type="button" aria-pressed="false">规则文件</button>
+</nav>
+<div id="persona-panel">
+
+<section class="card command-bar" aria-label="当前人设与生效方式">
+	<div class="command-top">
+		<div class="command-persona">
+			<span class="label">当前人设</span>
+			<div class="persona-topline">
+				<strong id="now-persona" class="persona-name">—</strong>
+				<span id="now-mode" class="persona-meta">—</span>
+			</div>
+			<p id="now-description" class="persona-desc"></p>
 		</div>
+		<div class="command-actions">
+			<button id="clear-persona-btn" type="button" class="ghost-btn" hidden>跟随全局 / 按模型分流</button>
+			<label class="mode-field"><span class="label">生效方式</span><select id="mode"></select></label>
+		</div>
+	</div>
+	<div class="command-bottom">
+		<div class="scope-field">
+			<span class="label">生效范围</span>
+			<div class="scope-radios segmented">
+				<label class="radio-item"><input type="radio" name="scope" id="scope-all" value="all" checked><span>全部生效</span></label>
+				<label class="radio-item"><input type="radio" name="scope" id="scope-include" value="include"><span>仅勾选生效</span></label>
+				<label class="radio-item"><input type="radio" name="scope" id="scope-exclude" value="exclude"><span>排除勾选</span></label>
+			</div>
+		</div>
+		<p id="status" class="status" role="status" aria-live="polite" hidden></p>
 	</div>
 	<div id="agents-panel" class="agents-panel" hidden>
 		<div id="agents-list" class="agents-list"></div>
 		<div class="agent-add-row">
-			<input id="custom-agent" placeholder="添加其他 Agent 标识（如 kilo、zcode）" autocomplete="off" spellcheck="false">
+			<input id="custom-agent" aria-label="其他软件标识" placeholder="其他软件标识，如 kilo、zcode" autocomplete="off" spellcheck="false">
 			<button id="add-agent-btn" type="button">添加</button>
 		</div>
 	</div>
-	<p id="status" class="status" role="status" aria-live="polite" hidden></p>
 </section>
 
+<section class="persona-library" aria-labelledby="library-heading">
+	<div class="tools-head">
+		<div class="tools-title-row"><h2 id="library-heading">人设库</h2><span id="count" class="label">全部人设</span></div>
+		<input id="q" type="search" placeholder="搜索人设名称、标识或说明" aria-label="搜索人设" autocomplete="off">
+	</div>
+	<div id="cat-tabs" class="cat-tabs" role="tablist" aria-label="按分类筛选人设" hidden></div>
+	<div id="list" class="list tool-grid-cards" role="group" aria-label="人设列表"></div>
+</section>
+
+<div class="advanced-settings">
 <details class="import model-routing" id="model-routing">
 	<summary>按模型指定人设 <span id="model-rules-count" class="label"></span></summary>
 	<div class="import-body model-body">
@@ -49,19 +76,20 @@
 			<button id="resume-model-routing" type="button">恢复按模型自动分流</button>
 		</p>
 		<p class="hint">
-			按顺序用正则（忽略大小写）匹配请求模型；选「不注入（关闭此模型）」可跳过该模型。不勾选「生效软件」时对所有已启用 Agent 生效。
+			规则按顺序匹配。路由组按最终使用的模型选择人设；留空软件范围时，对全部已启用软件生效。
 		</p>
 		<div class="field scope-field">
 			<span>生效软件</span>
 			<div id="model-agents-list" class="agents-list"></div>
 		</div>
+		<datalist id="model-suggestions"></datalist>
 		<div class="model-test-row">
-			<input id="test-model-input" placeholder="试测模型名（如 claude-sonnet-4、deepseek-chat、gpt-4o）" aria-label="试测模型名" autocomplete="off" spellcheck="false">
+			<input id="test-model-input" list="model-suggestions" placeholder="输入模型名，查看命中的规则" aria-label="试测模型名" autocomplete="off" spellcheck="false">
 			<span id="test-model-result" class="test-result" aria-live="polite">输入模型名可实时高亮命中的规则</span>
 		</div>
 		<div id="model-rules-list" class="model-rules-list"></div>
 		<div class="model-add-row">
-			<input id="new-model-match" placeholder="模型关键词（如 claude、deepseek）" aria-label="新增模型关键词正则" autocomplete="off" spellcheck="false">
+			<input id="new-model-match" list="model-suggestions" placeholder="模型关键词（如 claude、zcode/）" aria-label="新增模型关键词正则" autocomplete="off" spellcheck="false">
 			<select id="new-model-persona" aria-label="选择人设"></select>
 			<select id="new-model-mode" aria-label="新增规则注入模式"></select>
 			<button id="add-model-rule" type="button" class="primary">添加</button>
@@ -71,10 +99,10 @@
 </details>
 
 <details class="import">
-	<summary>导入人设 md</summary>
+	<summary>导入人设</summary>
 	<div class="import-body">
 		<p class="hint">
-			选一个 .md 文件，或者把正文贴进来。正文存在这个插件的 options（<code>plugins.json</code>）里，不写你的磁盘。
+			选择 Markdown 文件，或粘贴正文。人设保存在插件配置中，总配置上限 1 MiB。
 		</p>
 		<label class="field"><span>文件</span><input id="file" type="file" accept=".md,.markdown,text/markdown,text/plain"></label>
 		<label class="field"><span>正文</span><textarea id="body" rows="6" spellcheck="false" placeholder="---&#10;name: 我的人设&#10;---&#10;要写进 system 段的正文"></textarea></label>
@@ -88,13 +116,34 @@
 			<span id="import-count" class="label">还没有导入</span>
 			<button id="del-all" type="button" class="danger" hidden>删除全部导入</button>
 		</div>
+		<div id="imported-list" class="imported-list" hidden></div>
 		<p id="import-err" class="status" role="alert" hidden></p>
 	</div>
 </details>
+</div>
 
-<h2 id="count">全部人设</h2>
-<div id="cat-tabs" class="cat-tabs" role="tablist" aria-label="按分类筛选人设" hidden></div>
-<input id="q" type="search" placeholder="搜索名字、id 或说明" aria-label="搜索人设" autocomplete="off">
-<div id="list" class="list" role="group" aria-label="人设列表"></div>
+</div>
+<section id="rules-panel" aria-label="Markdown 规则文件管理" hidden>
+	<div class="rules-toolbar command-bar">
+		<div class="rules-controls">
+			<div class="scope-radios segmented rules-scope">
+				<label class="radio-item"><input id="rules-scope-project" type="radio" name="rules-scope" value="project" checked><span>项目目录</span></label>
+				<label class="radio-item"><input id="rules-scope-global" type="radio" name="rules-scope" value="global"><span>全局目录</span></label>
+			</div>
+			<label class="rules-persona-field"><span class="label">写入的人设</span><select id="rules-persona"></select></label>
+			<button id="rules-refresh" type="button" class="ghost-btn">刷新</button>
+		</div>
+		<div id="rules-dir-form" class="rules-dir-row">
+			<label class="rules-dir-field"><span class="label">项目目录</span><input id="rules-dir" list="rules-directories" placeholder="输入项目文件夹的完整路径" autocomplete="off" spellcheck="false" required></label>
+			<button id="rules-load" type="button" class="ghost-btn">打开目录</button>
+		</div>
+		<datalist id="rules-directories"></datalist>
+		<p id="rules-status" class="status" role="status" aria-live="polite"></p>
+	</div>
+	<div class="tools-head rules-heading"><h2>规则文件</h2><span id="rules-count" class="label"></span></div>
+	<div id="rules-targets" class="rules-grid"></div>
+	<details class="import rules-history"><summary>操作记录</summary><div id="rules-history" class="import-body"></div></details>
+</section>
+</div>
 
 </html>

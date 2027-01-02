@@ -1,17 +1,38 @@
 {
 	"name": "agent-purge-hook",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"private": true,
 	"type": "module",
-	"description": "把 agent-purge 的人设写进每次 agent 请求的 system 段",
+	"main": "./index.mjs",
+	"keywords": ["magpie-page", "magpie-plugin"],
+	"description": "把 agent-purge 的人设写进每次 agent 请求的 system 段，并支持路由组按上游模型切换",
 	"magpie": {
 		"hooks": "./hooks.js",
+		"middleware": "./middleware.js",
+		"permissions": [
+			"providers:list",
+			"usage:summary",
+			"usage:day"
+		],
 		"page": {
-			"title": "Persona",
+			"title": "Agent Purge",
 			"titles": {
-				"zh": "人设"
+				"zh": "人设与规则"
 			},
-			"file": "page/index.html"
+			"file": "page/index.html",
+			"service": { "port": 7791, "option": "port" },
+			"icon": "page/icon.svg"
+		},
+		"options": {
+			"port": 7791,
+			"mode": "",
+			"persona": "",
+			"agents": [],
+			"disabledAgents": [],
+			"modelPersonas": [],
+			"modelPersonasAgents": [],
+			"inlinePersonas": [],
+			"gatewayTimeoutMs": 1500
 		}
 	}
 }

@@ -3,6 +3,7 @@
   "version": "0.2.49",
   "description": "One persona, many coding agents: replace or inject system prompts across codex, claude, opencode (v1/v2), grok, omp, hermes, pi, zcode, dsh.",
   "type": "module",
+  "main": "./magpie-plugin/index.mjs",
   "bin": {
     "agent-purge": "bin/agent-purge.mjs"
   },
@@ -28,6 +29,20 @@
     "docs/LEGAL.md",
     "docs/images",
     "magpie-plugin/README.md",
+    "magpie-plugin/package.json",
+    "magpie-plugin/index.mjs",
+    "magpie-plugin/service.mjs",
+    "magpie-plugin/hooks.js",
+    "magpie-plugin/middleware.js",
+    "magpie-plugin/lib",
+    "magpie-plugin/page/index.html",
+    "magpie-plugin/page/app.js",
+    "magpie-plugin/page/boot.js",
+    "magpie-plugin/page/rules.js",
+    "magpie-plugin/page/service-bridge.js",
+    "magpie-plugin/page/style.css",
+    "magpie-plugin/page/icon.svg",
+    "magpie-plugin/page/assets",
     "LICENSE"
   ],
   "engines": {
@@ -56,6 +71,8 @@
     "docs:preview": "vitepress preview docs"
   },
   "keywords": [
+    "magpie-plugin",
+    "magpie-page",
     "system-prompt",
     "codex",
     "claude",
@@ -68,6 +85,35 @@
     "prompt-injection"
   ],
   "license": "MIT",
+  "magpie": {
+    "name": "Agent Purge",
+    "summary": {
+      "zh": "统一人设与 Markdown 规则文件管理，按软件和模型改写网关提示词",
+      "en": "Manage personas and Markdown rules, with gateway prompt rewriting by agent and model"
+    },
+    "icon": "https://raw.githubusercontent.com/ZiChuanLan/agent-purge/main/web/assets/logo.svg",
+    "hooks": "./magpie-plugin/hooks.js",
+    "middleware": "./magpie-plugin/middleware.js",
+    "permissions": ["providers:list", "usage:summary", "usage:day"],
+    "page": {
+      "title": "Agent Purge",
+      "titles": { "zh": "人设与规则" },
+      "file": "magpie-plugin/page/index.html",
+      "icon": "magpie-plugin/page/icon.svg",
+      "service": { "port": 7791, "option": "port" }
+    },
+    "options": {
+      "port": 7791,
+      "mode": "",
+      "persona": "",
+      "agents": [],
+      "disabledAgents": [],
+      "modelPersonas": [],
+      "modelPersonasAgents": [],
+      "inlinePersonas": [],
+      "gatewayTimeoutMs": 1500
+    }
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ZiChuanLan/agent-purge.git"

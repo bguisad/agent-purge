@@ -1,3 +1,4 @@
+import "./isolate.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -5,6 +6,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CORE_TEMPLATES, findTemplatesDir, installWorkbuddy, installWorkbuddyPrompt, installWorkbuddySystemPrompt, patchTemplateContent, uninstallWorkbuddy, uninstallWorkbuddyPrompt, uninstallWorkbuddySystemPrompt, workbuddyActiveFile, workbuddyHome, workbuddyPromptBlocked, workbuddySettingsFile, workbuddySystemPromptState } from "../lib/workbuddy.mjs";
 import { userHome } from "../lib/paths.mjs";
+
+// 模板发现会检查已安装的软件，每次测试都优先使用独立模板目录。
+const templateFixture = mkdtempSync(join(tmpdir(), "ap-workbuddy-templates-"));
+for (const name of CORE_TEMPLATES) writeFileSync(join(templateFixture, name), "WorkBuddy test template\n");
+process.env.WORKBUDDY_TEMPLATES_DIR = templateFixture;
+process.env.WORKBUDDY_AI_TEMPLATES_DIR = templateFixture;
+process.env.WORKBUDDY_CONFIG_DIR = join(userHome(), ".workbuddy");
+process.env.WORKBUDDY_AI_CONFIG_DIR = join(userHome(), ".workbuddy-ai");
+process.once("exit", () => rmSync(templateFixture, { recursive: true, force: true }));
 
 test("workbuddy: workbuddyHome 不采信指向对方版本的环境变量（#39）", () => {
 	const dir = mkdtempSync(join(tmpdir(), "ap-wb-guard-"));

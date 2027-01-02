@@ -74,6 +74,9 @@ const ids = [
 	"add-model-rule",
 	"model-err",
 	"cat-tabs",
+	"copy-opts-btn",
+	"model-suggestions",
+	"imported-list",
 ];
 const nodes = Object.fromEntries(ids.map((id) => [id, new Node()]));
 // index.html 上 #status / #import-err 带 hidden，app.js 必须自己解开它
@@ -426,5 +429,104 @@ runInNewContext(appSrc, {
 await tick();
 ok(nodes2.status.hidden === false && nodes2.status.dataset.state === "error", "读不到 options 时把错误写在状态行");
 ok(nodes2.list.children.length === 0 && nodes2.mode.onchange === undefined, "读不到 options 时一个人设都不渲染、事件也不绑");
+
+// 11) 单个导入人设删除（含规则引用拦截）、宿主 read 联想、onVisibility 同步、copy、options_too_large
+const nodes3 = Object.fromEntries(ids.map((id) => [id, new Node()]));
+nodes3.status.hidden = true;
+nodes3["import-err"].hidden = true;
+nodes3["imported-list"].hidden = true;
+let store3 = {
+	persona: "solo",
+	mode: "replace",
+	inlinePersonas: [
+		{ id: "solo", name: "独享", text: "Solo text." },
+		{ id: "bound", name: "被引用", text: "Bound text." },
+	],
+	modelPersonas: [{ match: "claude", persona: "bound" }],
+};
+let visHandler = null;
+let copiedText = "";
+let failTooLarge = false;
+let readCalls = 0;
+const magpie3 = {
+	ready: Promise.resolve(),
+	options: {
+		async get() {
+			return JSON.parse(JSON.stringify(store3));
+		},
+		async set(o) {
+			if (failTooLarge) {
+				failTooLarge = false;
+				throw Object.assign(new Error("too big"), { code: "options_too_large" });
+			}
+			store3 = JSON.parse(JSON.stringify(o));
+			return JSON.parse(JSON.stringify(store3));
+		},
+	},
+	async read(name) {
+		readCalls++;
+		if (name === "providers:list") {
+			return {
+				providers: [{ id: "zcode", name: "ZCode", models: [{ id: "GLM-5.4" }] }],
+				groups: [{ id: "coding" }],
+			};
+		}
+		if (name === "usage:summary") return { models: [{ model: "deepseek-chat" }] };
+		if (name === "usage:day") return { agents: [{ id: "workbuddy", model: "auto/wb" }] };
+		return null;
+	},
+	onVisibility(fn) {
+		visHandler = fn;
+	},
+	async copy(text) {
+		copiedText = text;
+	},
+};
+runInNewContext(appSrc, {
+	magpie: magpie3,
+	document: { getElementById: (id) => nodes3[id], createElement: (tag) => new Node(tag) },
+	Option,
+	window,
+	Promise,
+	setTimeout: fakeSetTimeout,
+	Date: { now: () => clock },
+});
+await tick();
+await tick();
+ok(readCalls >= 3, "调用 magpie.read 读取 providers/usage 联想");
+const suggested = nodes3["model-suggestions"].children.map((o) => o.value);
+ok(suggested.includes("zcode/GLM-5.4") && suggested.includes("group/coding") && suggested.includes("deepseek-chat") && suggested.includes("auto/wb"), "模型与路由组联想写入 datalist");
+ok(nodes3["agents-list"].children.some((c) => c.dataset?.agent === "workbuddy"), "usage:day 的新 Agent 自动合并到芯片列表");
+
+// 复制配置按钮
+await nodes3["copy-opts-btn"].onclick();
+ok(JSON.parse(copiedText).persona === "solo" && nodes3.status.textContent.includes("已复制"), "复制配置按钮调用 magpie.copy");
+
+// 单个删除：被引用的拒绝，未引用的删掉并重置选中
+const boundPill = nodes3["imported-list"].children.find((p) => p.dataset?.persona === "bound");
+boundPill.children.find((c) => c.className === "imported-del").onclick();
+ok(nodes3["import-err"].hidden === false && store3.inlinePersonas.length === 2, "被路由规则引用的导入人设拒绝单个删除");
+const soloPill = nodes3["imported-list"].children.find((p) => p.dataset?.persona === "solo");
+soloPill.children.find((c) => c.className === "imported-del").onclick();
+await tick();
+ok(store3.inlinePersonas.length === 1 && store3.inlinePersonas[0].id === "bound" && store3.persona === "", "单个删除移除目标人设并重置已选中项");
+
+// options_too_large 明确提示
+failTooLarge = true;
+nodes3.mode.onchange({ target: { value: "strict" } });
+await tick();
+ok(nodes3.status.dataset.state === "error" && nodes3.status.textContent.includes("1 MiB"), "options_too_large 错误显示 1 MiB 提示");
+
+// 切回标签页时同步最新 options（如 CLI 改过）
+store3 = { ...store3, mode: "append" };
+visHandler?.(true);
+await tick();
+await tick();
+ok(nodes3.mode.value === "append" && nodes3["now-mode"].textContent === "append", "onVisibility(true) 自动同步外部更新的 options");
+
+// 路由组试测提示
+nodes3["test-model-input"].value = "group/unknown";
+nodes3["test-model-input"].oninput();
+ok(nodes3["test-model-result"].textContent.includes("onProvider"), "路由组未直接命中规则时提示延迟到 onProvider");
 
 console.log(process.exitCode ? "\n有失败项" : `\n全部通过（共 ${calls.length} 次 options.set）`);

@@ -43,4 +43,4 @@ agent-purge codex -- --help          # -- 后的参数交给宿主
 
 ## magpie 网关
 
-如果使用 magpie 网关，可选插件位于仓库的 `magpie-plugin/` 目录，不是仓库根目录。安装方法和网关改写边界见该目录下的 README。
+如果使用 Magpie 网关，可用 `magpie plugin add agent-purge` 安装人设与规则管理插件。源码安装支持仓库根目录和 `magpie-plugin/`，安装方法和网关改写边界见该目录下的 README。

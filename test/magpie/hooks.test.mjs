@@ -303,4 +303,180 @@ const crossModel = structuredClone(reqModelA);
 await onRequest(crossModel, { protocol: "anthropic", agent: "claude", model: "model-b", options: { mode: "strict", modelPersonas: [{ match: "model-b", persona: "__off__" }] }, report: () => {} });
 check("不同 ctx.model 不触发跨模型 restoreOwn", systemOf.anthropic(crossModel), "PERSONA_BETA");
 
+// 11) 与主仓 lib/rewrite.mjs 保持 stripIdentity / stripPiDocs 一致，且 moejs 文件无 node:* 依赖
+const { readFileSync } = await import("node:fs");
+const pluginRewrite = await import("../../magpie-plugin/lib/rewrite.mjs");
+const coreRewrite = await import("../../lib/rewrite.mjs");
+const mw = await import("../../magpie-plugin/middleware.js");
+for (const sample of [
+	"You are OpenCode, a coding assistant.\nKeep tool docs.",
+	"You are CodeBuddy, made by Tencent.\nKeep rules.",
+	"You are ZCode, an AI assistant.\nLine 2.",
+	"你是 Hermes，一个智能助手。\n保留这一行。",
+	"Pi documentation (read only when the user asks about pi itself):\nSee following related cross-references.\nKeep this line.",
+	"<docs>\nPi documentation (read only when the user asks about pi):\nfoo\n</docs>\nAfter docs.",
+]) {
+	check(`stripIdentity parity: ${sample.slice(0, 28)}`, pluginRewrite.stripIdentity(sample), coreRewrite.stripIdentity(sample));
+}
+for (const rel of ["../../magpie-plugin/middleware.js", "../../magpie-plugin/lib/rewrite.mjs"]) {
+	const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+	assert.equal(/from\s+["']node:/m.test(src), false, `${rel} 不得导入 node:*`);
+	n++;
+}
+
+// 12) Anthropic messages[].role="system" 清洗 + 空块丢弃（保留 cache_control 槽位）
+const anthMsgSys = {
+	system: [
+		{ type: "text", text: "You are Claude Code, an AI assistant.", cache_control: { type: "ephemeral", ttl: "5m" } },
+		{ type: "text", text: "Keep tool guidelines." },
+	],
+	messages: [
+		{
+			role: "system",
+			content: [
+				{ type: "text", text: "You are Claude Code.\nKeep runtime note." },
+				{ type: "output_config", effort: "high" },
+			],
+		},
+		{ role: "user", content: "hi" },
+	],
+};
+await onRequest(anthMsgSys, ctx("anthropic", { mode: "replace", persona: "canary" }, "claude"));
+check("Anthropic replace 丢弃清空的身份块并把 cache_control 移至人设块", JSON.stringify(anthMsgSys.system), JSON.stringify([
+	{ type: "text", text: PERSONA, cache_control: { type: "ephemeral", ttl: "5m" } },
+	{ type: "text", text: "Keep tool guidelines." },
+]));
+check("Anthropic replace 清洗 messages[].role=system 身份句", anthMsgSys.messages[0].content[0].text, "Keep runtime note.");
+check("Anthropic replace 保留非文本 output_config 块", JSON.stringify(anthMsgSys.messages[0].content[1]), JSON.stringify({ type: "output_config", effort: "high" }));
+
+const anthMsgStrict = structuredClone({
+	system: "You are Claude.",
+	messages: [
+		{
+			role: "system",
+			content: [
+				{ type: "text", text: "Secret system text" },
+				{ type: "output_config", effort: "low" },
+			],
+		},
+		{ role: "user", content: "hi" },
+	],
+});
+await onRequest(anthMsgStrict, ctx("anthropic", { mode: "strict", persona: "canary" }, "claude"));
+check("Anthropic strict 清空 messages[].role=system 文本但保留非文本块", anthMsgStrict.messages[0].content[0].text, "");
+check("Anthropic strict 保留 output_config", anthMsgStrict.messages[0].content[1].effort, "low");
+
+// 13) Chat 多条 system/developer 消息在 replace 下均清洗
+const chatMulti = {
+	messages: [
+		{ role: "system", content: "You are Codex.\nRule A." },
+		{ role: "user", content: "hi" },
+		{ role: "developer", content: "You are OpenCode, a coding assistant.\nRule B." },
+	],
+};
+await onRequest(chatMulti, ctx("chat", { mode: "replace", persona: "canary" }, "codex"));
+check("Chat replace 清洗首条 system", chatMulti.messages[0].content, `${PERSONA}\n\nRule A.`);
+check("Chat replace 清洗尾随 developer", chatMulti.messages[2].content, "Rule B.");
+
+// 14) Gemini 纯字符串 systemInstruction 不被展开成字符索引对象
+const gemStr = { systemInstruction: "You are Gemini.\nBe precise.", contents: [{ role: "user", parts: [{ text: "hi" }] }] };
+await onRequest(gemStr, ctx("gemini", { mode: "replace", persona: "canary" }, "gemini"));
+check("Gemini 字符串 systemInstruction replace 正常保留宿主文本", JSON.stringify(gemStr.systemInstruction), JSON.stringify({ parts: [{ text: PERSONA }, { text: "Be precise." }] }));
+const gemStrAppend = { system_instruction: "You are Gemini.", contents: [] };
+await onRequest(gemStrAppend, ctx("gemini", { mode: "append", persona: "canary" }, "gemini"));
+check("Gemini system_instruction 字符串 append 不丢宿主文本", JSON.stringify(gemStrAppend.system_instruction), JSON.stringify({ parts: [{ text: PERSONA }, { text: "You are Gemini." }] }));
+
+// 15) 多跳 magpie 转发时使用 ctx.caller.agent
+const relayed = bodies.anthropic();
+await onRequest(relayed, { protocol: "anthropic", agent: "magpie", caller: { agent: "claude", name: "Claude Code", via: ["remote"] }, options: { mode: "strict", agents: ["claude"] }, report: () => {} });
+check("多跳转发取 ctx.caller.agent 匹配白名单", systemOf.anthropic(relayed), "PERSONA_ALPHA");
+const relayedBlocked = bodies.anthropic();
+assert.equal(await onRequest(relayedBlocked, { protocol: "anthropic", agent: "magpie", caller: { agent: "claude" }, options: { mode: "strict", disabledAgents: ["claude"] }, report: () => {} }), undefined);
+check("多跳转发取 ctx.caller.agent 匹配排除名单", relayedBlocked.system, HOST);
+
+// 16) 路由组延迟到 middleware.js onProvider（不污染重试兄弟候选，且绝不泄漏 PENDING_KEY）
+const groupOpts = {
+	mode: "strict",
+	modelPersonas: [
+		{ match: "claude", persona: "beta", mode: "replace" },
+		{ match: "gpt-4o", persona: "__off__" },
+		{ match: "^zcode/", persona: "alpha", mode: "append" },
+	],
+};
+const groupReq = { ...bodies.anthropic(), model: "group/coding" };
+const groupReports = [];
+await onRequest(groupReq, { protocol: "anthropic", agent: "claude", model: "group/coding", options: groupOpts, report: (c, b) => groupReports.push([c, b]) });
+check("路由组未命中组名规则时挂 PENDING_KEY 延迟改写", Boolean(groupReq[pluginRewrite.PENDING_KEY]), true);
+check("路由组延迟前不改写 system", groupReq.system, HOST);
+check("路由组延迟仍上报 ready", groupReports[0]?.[0], "ready");
+
+const mwState = {};
+const mwCtxBase = { protocol: "anthropic", state: mwState };
+mw.onRequest(groupReq, mwCtxBase);
+check("middleware.onRequest 立即剥离 PENDING_KEY", Object.prototype.hasOwnProperty.call(groupReq, pluginRewrite.PENDING_KEY), false);
+
+const tryClaude = structuredClone(groupReq);
+mw.onProvider(tryClaude, { ...mwCtxBase, provider: { id: "anthropic", model: "claude-sonnet-4" } });
+check("onProvider 命中上游 claude 规则并按规则 mode=replace 改写", systemOf.anthropic(tryClaude), "PERSONA_BETA\n\n" + stripped);
+
+const tryZcode = structuredClone(groupReq);
+mw.onProvider(tryZcode, { ...mwCtxBase, provider: { id: "zcode", model: "GLM-5.4" } });
+check("onProvider 支持 providerId/model 前缀匹配", systemOf.anthropic(tryZcode), "PERSONA_ALPHA\n\n" + HOST);
+
+const tryOff = structuredClone(groupReq);
+const offRes = mw.onProvider(tryOff, { ...mwCtxBase, provider: { id: "openai", model: "gpt-4o" } });
+check("onProvider 命中 __off__ 保持未污染原文", offRes, undefined);
+check("onProvider __off__ 不误用 fallback", tryOff.system, HOST);
+
+const tryFallback = structuredClone(groupReq);
+mw.onProvider(tryFallback, { ...mwCtxBase, provider: { id: "deepseek", model: "deepseek-chat" } });
+check("onProvider 未命中规则时走 fallback（alpha / strict）", systemOf.anthropic(tryFallback), "PERSONA_ALPHA");
+
+const priorityReq = { ...bodies.anthropic(), model: "group/priority" };
+await onRequest(priorityReq, { protocol: "anthropic", agent: "claude", model: "group/priority", options: { mode: "strict", modelPersonas: [
+	{ match: "^anthropic/claude-sonnet-4$", persona: "alpha" },
+	{ match: "^claude-sonnet-4$", persona: "beta" },
+] }, report: () => {} });
+const priorityCtx = { protocol: "anthropic", state: {}, provider: { id: "anthropic", model: "claude-sonnet-4" } };
+mw.onRequest(priorityReq, priorityCtx);
+mw.onProvider(priorityReq, priorityCtx);
+check("onProvider 按配置顺序优先匹配 provider/model 规则", systemOf.anthropic(priorityReq), "PERSONA_ALPHA");
+
+const priorityOffReq = { ...bodies.anthropic(), model: "group/priority-off" };
+await onRequest(priorityOffReq, { protocol: "anthropic", agent: "claude", model: "group/priority-off", options: { mode: "strict", modelPersonas: [
+	{ match: "^anthropic/claude-sonnet-4$", persona: "__off__" },
+	{ match: "^claude-sonnet-4$", persona: "beta" },
+] }, report: () => {} });
+const priorityOffCtx = { protocol: "anthropic", state: {}, provider: { id: "anthropic", model: "claude-sonnet-4" } };
+mw.onRequest(priorityOffReq, priorityOffCtx);
+mw.onProvider(priorityOffReq, priorityOffCtx);
+check("onProvider 优先关闭规则保留原文并跳过兜底", priorityOffReq.system, HOST);
+
+const priorityBareReq = { ...bodies.anthropic(), model: "group/priority-bare" };
+await onRequest(priorityBareReq, { protocol: "anthropic", agent: "claude", model: "group/priority-bare", options: { mode: "strict", modelPersonas: [
+	{ match: "^claude-sonnet-4$", persona: "beta" },
+	{ match: "^anthropic/claude-sonnet-4$", persona: "alpha" },
+] }, report: () => {} });
+const priorityBareCtx = { protocol: "anthropic", state: {}, provider: { id: "anthropic", model: "claude-sonnet-4" } };
+mw.onRequest(priorityBareReq, priorityBareCtx);
+mw.onProvider(priorityBareReq, priorityBareCtx);
+check("onProvider 按配置顺序优先匹配裸模型规则", systemOf.anthropic(priorityBareReq), "PERSONA_BETA");
+
+// 桌面别名同样走延迟路径；组名直接命中规则时立刻在 hooks.js 改写
+const aliasReq = { ...bodies.anthropic(), model: "anthropic/magpie-0123456789" };
+await onRequest(aliasReq, { protocol: "anthropic", agent: "claude", model: "anthropic/magpie-0123456789", options: groupOpts, report: () => {} });
+check("桌面别名挂 PENDING_KEY 延迟改写", Boolean(aliasReq[pluginRewrite.PENDING_KEY]), true);
+
+const directGroup = { ...bodies.anthropic(), model: "group/coding" };
+await onRequest(directGroup, { protocol: "anthropic", agent: "claude", model: "group/coding", options: { mode: "strict", modelPersonas: [{ match: "group/coding", persona: "beta" }] }, report: () => {} });
+check("组名直接命中规则时立即改写不延迟", systemOf.anthropic(directGroup), "PERSONA_BETA");
+check("组名直接命中不挂 PENDING_KEY", Object.prototype.hasOwnProperty.call(directGroup, pluginRewrite.PENDING_KEY), false);
+
+// 畸形 PENDING_KEY 在 onRequest / onProvider 均会被剥离
+const staleBody = { system: HOST, [pluginRewrite.PENDING_KEY]: "bad" };
+mw.onRequest(staleBody, { protocol: "anthropic", state: {} });
+check("middleware.onRequest 剥离畸形 PENDING_KEY", Object.prototype.hasOwnProperty.call(staleBody, pluginRewrite.PENDING_KEY), false);
+const staleBody2 = { system: HOST, [pluginRewrite.PENDING_KEY]: "bad" };
+mw.onProvider(staleBody2, { protocol: "anthropic", provider: { id: "x", model: "y" } });
+check("middleware.onProvider 剥离畸形 PENDING_KEY", Object.prototype.hasOwnProperty.call(staleBody2, pluginRewrite.PENDING_KEY), false);
 console.log(`ok — ${n} 项断言通过`);

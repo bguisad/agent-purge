@@ -11,9 +11,11 @@ test('publication policy keeps source/tests but excludes personal data and gener
   for (const file of ['out/requests.json','.pi/local.json','.opencode/package.json','node_modules/x/index.js',
     'personas/private.md','state.json','.env','.env.local','packaging/launcher.exe','web/shots/wip.png','docs/evidence/local.json','download.tgz'])
     assert.ok(publicationProblem(file), file);
-  for (const file of ['test/release.test.mjs','scripts/test.mjs','magpie-plugin/hooks.js','package-lock.json'])
+  for (const file of ['test/release.test.mjs','scripts/test.mjs','package-lock.json'])
     assert.ok(publicationProblem(file, { distribution: true }), file);
   assert.equal(publicationProblem('magpie-plugin/README.md', { distribution: true }), null);
+  assert.equal(publicationProblem('magpie-plugin/hooks.js', { distribution: true }), null);
+  assert.ok(publicationProblem('magpie-plugin/page/personas.js', { distribution: true }));
 });
 test('local documentation links must target published files and real heading anchors', () => {
   const root = mkdtempSync(join(tmpdir(), 'ap-doc-links-'));
