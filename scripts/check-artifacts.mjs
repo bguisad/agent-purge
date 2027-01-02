@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { smoke } from './build-smoke.mjs';
+import { smokeMagpie } from './check-magpie-package.mjs';
 import { hashFile, readJSON } from './build-common.mjs';
 
 if (process.platform !== 'win32') throw new Error('Windows ZIP/EXE 验收需要 Windows');
@@ -24,6 +25,7 @@ try {
   assert.equal(manifest.version, version);
   for (const [file, digest] of Object.entries(manifest.files)) assert.equal(hashFile(join(thin, file)), digest, file);
   await smoke(process.execPath, [join(thin, 'bin/agent-purge.mjs')], { cwd: thin, version });
+  smokeMagpie(thin);
   // Test the actual C launcher too, not only its JS payload.
   // GUI launcher intentionally has no redirected stdout; verify its exit status,
   // while HTTP readiness is exercised through the identical packaged Node entry.

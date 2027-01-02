@@ -1,6 +1,6 @@
 {
   "name": "agent-purge",
-  "version": "0.2.49",
+  "version": "0.2.50",
   "description": "One persona, many coding agents: replace or inject system prompts across codex, claude, opencode (v1/v2), grok, omp, hermes, pi, zcode, dsh.",
   "type": "module",
   "main": "./magpie-plugin/index.mjs",
@@ -94,13 +94,22 @@
     "icon": "https://raw.githubusercontent.com/ZiChuanLan/agent-purge/main/web/assets/logo.svg",
     "hooks": "./magpie-plugin/hooks.js",
     "middleware": "./magpie-plugin/middleware.js",
-    "permissions": ["providers:list", "usage:summary", "usage:day"],
+    "permissions": [
+      "providers:list",
+      "usage:summary",
+      "usage:day"
+    ],
     "page": {
       "title": "Agent Purge",
-      "titles": { "zh": "人设与规则" },
+      "titles": {
+        "zh": "人设与规则"
+      },
       "file": "magpie-plugin/page/index.html",
       "icon": "magpie-plugin/page/icon.svg",
-      "service": { "port": 7791, "option": "port" }
+      "service": {
+        "port": 7791,
+        "option": "port"
+      }
     },
     "options": {
       "port": 7791,

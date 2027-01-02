@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { prepareCommand } from '../lib/spawn.mjs';
 import { isolatedEnv } from '../lib/environment.mjs';
 import { smoke } from './build-smoke.mjs';
+import { smokeMagpie } from './check-magpie-package.mjs';
 import { checkDocumentationLinks, publicationProblem } from './check-repo.mjs';
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -33,5 +34,6 @@ try {
   assert.equal(JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')).version, packed.version);
   assert.deepEqual(checkDocumentationLinks(names, installed), [], '实际安装包里的文档链接必须可用');
   await smoke(process.execPath, [join(installed, 'bin', 'agent-purge.mjs')], { cwd: prefix, version: packed.version });
+  smokeMagpie(installed);
   console.log(`npm tarball installed offline and verified: ${packed.filename}`);
 } finally { rmSync(sandbox, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
